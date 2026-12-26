@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
         groupTwo=new Spinner(this); root.addView(groupTwo);
         root.addView(button("ثبت برنامه هفته", () -> saveSchedule()));
         root.addView(text("وضعیت گروه‌ها و اعزام‌ها",18));
-        summary=text(""); root.addView(summary);
+        summary=text("",14); root.addView(summary);
         root.addView(button("به‌روزرسانی اطلاعات", () -> refresh()));
         refresh();
     }
