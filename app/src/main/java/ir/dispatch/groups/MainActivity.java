@@ -1,327 +1,246 @@
 package ir.dispatch.groups;
 
-import android.app.*;
+import android.app.Activity;
 import android.os.Bundle;
+import android.content.Intent;
+import android.net.Uri;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.content.ContentValues;
-import android.content.Intent;
-import android.net.Uri;
+import android.graphics.Color;
 import android.graphics.Typeface;
-import android.view.*;
-import android.widget.*;
+import android.graphics.drawable.GradientDrawable;
 import android.util.Xml;
-
+import android.view.Gravity;
+import android.view.View;
+import android.widget.*;
 import org.xmlpull.v1.XmlPullParser;
-
 import java.io.*;
 import java.util.*;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class MainActivity extends Activity {
-    SQLiteDatabase db;
-    LinearLayout root, content;
-    EditText groupName, memberFirst, memberLast, memberProvince, memberPhone, weekDate;
-    Spinner groupSpinner, groupOne, groupTwo;
-    TextView summary;
+    private SQLiteDatabase db;
+    private LinearLayout root, tableRows;
+    private TextView totalText;
+    private static final int PICK_XLSX = 1207;
+    private static final int GREEN_ROW = 0xffe2f0d9;
+    private static final int YELLOW_ROW = 0xfffff2cc;
+    private static final int HEADER = 0xff244a3a;
+    private static final int INK = 0xff20352b;
+    private static final int BORDER = 0xffcbd8cf;
 
-    static final int PICK_XLSX = 2026;
-
-    @Override public void onCreate(Bundle b) {
-        super.onCreate(b);
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
         db = openOrCreateDatabase("dispatch.db", MODE_PRIVATE, null);
-        db.execSQL("CREATE TABLE IF NOT EXISTS groups_tbl(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS members(id INTEGER PRIMARY KEY AUTOINCREMENT,group_id INTEGER,first_name TEXT,last_name TEXT,province TEXT,phone TEXT)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY AUTOINCREMENT,week TEXT,g1 INTEGER,g2 INTEGER)");
-        buildUi();
+        // Keep all legacy tables intact; imported dispatch rows are stored separately.
+        db.execSQL("CREATE TABLE IF NOT EXISTS dispatch_records (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, dispatch_date TEXT, group_name TEXT," +
+                "province TEXT, person_name TEXT, phone TEXT, imported_at INTEGER)");
+        buildScreen();
+        loadRows();
     }
 
-    int dp(int x) { return (int)(x * getResources().getDisplayMetrics().density); }
+    private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density + .5f); }
 
-    TextView text(String s, int size) {
+    private GradientDrawable shape(int color, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color); d.setCornerRadius(dp(8));
+        if (stroke != 0) d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private TextView label(String value, int size, int color, boolean bold) {
         TextView t = new TextView(this);
-        t.setText(s); t.setTextSize(size); t.setTextColor(0xff202124);
-        t.setPadding(0,dp(8),0,dp(8)); return t;
+        t.setText(value); t.setTextSize(size); t.setTextColor(color);
+        t.setGravity(Gravity.CENTER); t.setPadding(dp(4),dp(8),dp(4),dp(8));
+        if (bold) t.setTypeface(null, Typeface.BOLD);
+        return t;
     }
 
-    EditText edit(String hint) {
-        EditText e = new EditText(this); e.setHint(hint); e.setSingleLine(true);
-        e.setTextSize(15); e.setPadding(dp(10),0,dp(10),0); return e;
+    private Button action(String title, Runnable run) {
+        Button b = new Button(this); b.setText(title); b.setTextColor(Color.WHITE);
+        b.setAllCaps(false); b.setBackground(shape(HEADER,0));
+        b.setOnClickListener(v -> run.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
+        lp.bottomMargin = dp(10); b.setLayoutParams(lp); return b;
     }
 
-    Button button(String s, Runnable r) {
-        Button b = new Button(this); b.setText(s); b.setOnClickListener(v -> r.run()); return b;
-    }
-
-    void buildUi() {
+    private void buildScreen() {
         ScrollView scroll = new ScrollView(this);
-        root = new LinearLayout(this); root.setOrientation(1);
-        root.setPadding(dp(16),dp(16),dp(16),dp(24));
+        root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(14),dp(16),dp(14),dp(24));
+        root.setBackgroundColor(0xfff3f6f2);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         scroll.addView(root); setContentView(scroll);
 
-        TextView title = text("مدیریت گروه‌های اعزامی",22);
-        title.setTypeface(null,Typeface.BOLD); root.addView(title);
+        TextView title = label("سامانه مدیریت اعزام گروه‌ها",22,HEADER,true);
+        title.setBackground(shape(0xffe2eee5,0)); root.addView(title);
+        TextView sub = label("سوابق اعزام بر اساس فایل اکسل",13,0xff607568,false);
+        root.addView(sub);
 
-        root.addView(text("ثبت گروه ثابت",18));
-        groupName = edit("نام گروه"); root.addView(groupName);
-        root.addView(button("ثبت گروه", () -> {
-            String n=groupName.getText().toString().trim();
-            if(n.isEmpty()){ msg("نام گروه را وارد کنید"); return; }
-            ContentValues v=new ContentValues(); v.put("name",n);
-            db.insert("groups_tbl",null,v); groupName.setText(""); refresh();
-        }));
+        root.addView(action("فراخوانی فایل Excel", this::chooseExcel));
+        totalText = label("تعداد سوابق: ۰",14,INK,true);
+        totalText.setGravity(Gravity.RIGHT); root.addView(totalText);
 
-        root.addView(text("افزودن عضو به گروه",18));
-        groupSpinner = new Spinner(this); root.addView(groupSpinner);
-        memberFirst=edit("نام"); root.addView(memberFirst);
-        memberLast=edit("نام خانوادگی"); root.addView(memberLast);
-        memberProvince=edit("استان"); root.addView(memberProvince);
-        memberPhone=edit("شماره تماس"); root.addView(memberPhone);
-        root.addView(button("ثبت عضو", () -> addMember()));
-
-        root.addView(text("ورود اطلاعات از فایل Excel",18));
-        root.addView(text("فایل باید XLSX باشد؛ ردیف اول عنوان ستون‌ها و ستون‌ها به ترتیب نام گروه، نام، نام خانوادگی، استان، شماره تماس باشند.",13));
-        root.addView(button("انتخاب فایل Excel و ورود اطلاعات", () -> chooseExcel()));
-
-        root.addView(text("برنامه هفتگی (دقیقاً دو گروه)",18));
-        weekDate=edit("تاریخ هفته به شکل 2026-12-26"); root.addView(weekDate);
-        groupOne=new Spinner(this); root.addView(groupOne);
-        groupTwo=new Spinner(this); root.addView(groupTwo);
-        root.addView(button("ثبت برنامه هفته", () -> saveSchedule()));
-
-        root.addView(text("وضعیت گروه‌ها و اعزام‌ها",18));
-        summary=text("",14); root.addView(summary);
-        root.addView(button("به‌روزرسانی اطلاعات", () -> refresh()));
-        refresh();
+        HorizontalScrollView horizontal = new HorizontalScrollView(this);
+        horizontal.setFillViewport(false);
+        tableRows = new LinearLayout(this); tableRows.setOrientation(LinearLayout.VERTICAL);
+        tableRows.setMinimumWidth(dp(620));
+        horizontal.addView(tableRows); root.addView(horizontal);
+        TextView note = label("هر ردیف یک سابقه مستقل اعزام است. رکوردهای تکراری نیز ثبت می‌شوند.",12,0xff607568,false);
+        note.setGravity(Gravity.RIGHT); root.addView(note);
     }
 
-    void chooseExcel() {
+    private void chooseExcel() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        startActivityForResult(i, PICK_XLSX);
+        startActivityForResult(i,PICK_XLSX);
     }
 
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == PICK_XLSX && resultCode == RESULT_OK && data != null) {
-            Uri uri = data.getData();
-            if (uri == null) { msg("فایل انتخاب نشد"); return; }
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode==PICK_XLSX && resultCode==RESULT_OK && data!=null && data.getData()!=null) {
+            Uri uri=data.getData();
             try {
-                int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                getContentResolver().takePersistableUriPermission(uri, flags);
-            } catch (Exception ignored) {}
+                int flags=data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                getContentResolver().takePersistableUriPermission(uri,flags);
+            } catch(Exception ignored) {}
             try {
-                int imported = importXlsx(uri);
-                refresh();
-                msg("ورود اطلاعات انجام شد. تعداد اعضای جدید: " + imported);
-            } catch (Exception e) {
-                msg("خطا در خواندن فایل Excel: " + e.getMessage());
+                int count=readWorkbook(uri);
+                loadRows();
+                toast(count+" ردیف جدید به سوابق اضافه شد.");
+            } catch(Exception e) {
+                toast("خطا در خواندن اکسل: "+e.getMessage());
             }
         }
     }
 
-    int importXlsx(Uri uri) throws Exception {
-        HashMap<String, byte[]> entries = new HashMap<>();
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             ZipInputStream zip = new ZipInputStream(in)) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                String name = entry.getName();
-                if ("xl/worksheets/sheet1.xml".equals(name) || "xl/sharedStrings.xml".equals(name)) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192]; int n;
-                    while ((n = zip.read(buf)) > 0) out.write(buf,0,n);
-                    entries.put(name,out.toByteArray());
+    private int readWorkbook(Uri uri) throws Exception {
+        HashMap<String,byte[]> files=new HashMap<>();
+        InputStream input=getContentResolver().openInputStream(uri);
+        if(input==null) throw new Exception("فایل قابل خواندن نیست");
+        try(ZipInputStream zip=new ZipInputStream(input)) {
+            ZipEntry en;
+            while((en=zip.getNextEntry())!=null) {
+                String n=en.getName();
+                if(n.equals("xl/worksheets/sheet1.xml") || n.equals("xl/sharedStrings.xml")) {
+                    ByteArrayOutputStream out=new ByteArrayOutputStream();
+                    byte[] buf=new byte[8192]; int len;
+                    while((len=zip.read(buf))>0) out.write(buf,0,len);
+                    files.put(n,out.toByteArray());
                 }
                 zip.closeEntry();
             }
         }
-        byte[] sheet = entries.get("xl/worksheets/sheet1.xml");
-        if (sheet == null) throw new Exception("برگه اول فایل پیدا نشد");
-        List<String> shared = parseSharedStrings(entries.get("xl/sharedStrings.xml"));
-        List<List<String>> rows = parseSheet(sheet, shared);
-        if (rows.size() < 2) throw new Exception("اطلاعاتی برای ورود پیدا نشد");
+        byte[] sheet=files.get("xl/worksheets/sheet1.xml");
+        if(sheet==null) throw new Exception("برگه اول اکسل پیدا نشد");
+        List<String> shared=parseShared(files.get("xl/sharedStrings.xml"));
+        List<List<String>> rows=parseRows(sheet,shared);
+        if(rows.isEmpty()) throw new Exception("فایل خالی است");
+        List<String> heads=rows.get(0);
+        String[] expected={"تاریخ","نام گروه","استان","نفرات","شماره تماس"};
+        for(int c=0;c<5;c++) {
+            if(c>=heads.size() || !expected[c].equals(normalize(heads.get(c))))
+                throw new Exception("عنوان ستون "+(c+1)+" باید «"+expected[c]+"» باشد");
+        }
 
-        int imported = 0;
+        int inserted=0;
         db.beginTransaction();
         try {
-            for (int r=1; r<rows.size(); r++) {
-                List<String> row = rows.get(r);
-                String gn = cell(row,0), first=cell(row,1), last=cell(row,2);
-                String province=cell(row,3), phone=cell(row,4);
-                if (gn.isEmpty() && first.isEmpty() && last.isEmpty()) continue;
-                if (gn.isEmpty() || first.isEmpty() || last.isEmpty() || province.isEmpty())
-                    throw new Exception("ردیف " + (r+1) + ": نام گروه، نام، نام خانوادگی و استان لازم است");
-
-                int gid = findOrCreateGroup(gn);
-                Cursor countCursor = db.rawQuery("SELECT COUNT(*) FROM members WHERE group_id=?",
-                        new String[]{String.valueOf(gid)});
-                countCursor.moveToFirst(); int count=countCursor.getInt(0); countCursor.close();
-
-                Cursor duplicate = db.rawQuery(
-                    "SELECT COUNT(*) FROM members WHERE group_id=? AND first_name=? AND last_name=? AND province=? AND phone=?",
-                    new String[]{String.valueOf(gid),first,last,province,phone});
-                duplicate.moveToFirst(); boolean exists=duplicate.getInt(0)>0; duplicate.close();
-                if (exists) continue;
-                if (count >= 8) throw new Exception("ظرفیت گروه «" + gn + "» بیشتر از ۸ نفر می‌شود. ورود لغو شد.");
+            for(int r=1;r<rows.size();r++) {
+                List<String> row=rows.get(r);
+                String date=get(row,0), group=get(row,1), province=get(row,2),
+                        person=get(row,3), phone=get(row,4);
+                if(date.isEmpty()&&group.isEmpty()&&province.isEmpty()&&person.isEmpty()&&phone.isEmpty()) continue;
+                if(date.isEmpty()||group.isEmpty()||province.isEmpty()||person.isEmpty())
+                    throw new Exception("اطلاعات ضروری در ردیف "+(r+1)+" ناقص است");
                 ContentValues v=new ContentValues();
-                v.put("group_id",gid); v.put("first_name",first); v.put("last_name",last);
-                v.put("province",province); v.put("phone",phone);
-                db.insertOrThrow("members",null,v); imported++;
+                v.put("dispatch_date",date); v.put("group_name",group);
+                v.put("province",province); v.put("person_name",person); v.put("phone",phone);
+                v.put("imported_at",System.currentTimeMillis());
+                db.insertOrThrow("dispatch_records",null,v);
+                inserted++;
             }
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
-        return imported;
+        return inserted;
     }
 
-    int findOrCreateGroup(String name) {
-        Cursor c=db.rawQuery("SELECT id FROM groups_tbl WHERE name=? LIMIT 1",new String[]{name});
-        if (c.moveToFirst()) { int id=c.getInt(0); c.close(); return id; }
-        c.close();
-        ContentValues v=new ContentValues(); v.put("name",name);
-        return (int)db.insertOrThrow("groups_tbl",null,v);
-    }
+    private String normalize(String s) { return s==null?"":s.trim().replace("ي","ی").replace("ك","ک"); }
+    private String get(List<String> r,int i) { return i<r.size() && r.get(i)!=null ? r.get(i).trim() : ""; }
 
-    String cell(List<String> row, int index) {
-        return index < row.size() && row.get(index) != null ? row.get(index).trim() : "";
-    }
-
-    List<String> parseSharedStrings(byte[] xml) throws Exception {
-        List<String> result = new ArrayList<>();
-        if (xml == null) return result;
-        XmlPullParser p=Xml.newPullParser();
-        p.setInput(new ByteArrayInputStream(xml),"UTF-8");
-        StringBuilder current=null; int event;
-        while ((event=p.next()) != XmlPullParser.END_DOCUMENT) {
-            if (event==XmlPullParser.START_TAG && "si".equals(p.getName())) current=new StringBuilder();
-            else if (event==XmlPullParser.START_TAG && "t".equals(p.getName()) && current!=null) {
-                current.append(p.nextText());
-            } else if (event==XmlPullParser.END_TAG && "si".equals(p.getName()) && current!=null) {
-                result.add(current.toString()); current=null;
-            }
+    private List<String> parseShared(byte[] data) throws Exception {
+        ArrayList<String> out=new ArrayList<>();
+        if(data==null) return out;
+        XmlPullParser p=Xml.newPullParser(); p.setInput(new ByteArrayInputStream(data),"UTF-8");
+        StringBuilder text=null; int ev;
+        while((ev=p.next())!=XmlPullParser.END_DOCUMENT) {
+            if(ev==XmlPullParser.START_TAG && p.getName().equals("si")) text=new StringBuilder();
+            else if(ev==XmlPullParser.START_TAG && p.getName().equals("t") && text!=null) text.append(p.nextText());
+            else if(ev==XmlPullParser.END_TAG && p.getName().equals("si") && text!=null) { out.add(text.toString()); text=null; }
         }
-        return result;
+        return out;
     }
 
-    List<List<String>> parseSheet(byte[] xml, List<String> shared) throws Exception {
-        List<List<String>> rows=new ArrayList<>();
-        XmlPullParser p=Xml.newPullParser();
-        p.setInput(new ByteArrayInputStream(xml),"UTF-8");
-        List<String> row=null; String cellType=null; String value=null; int column=0; int event;
-        while ((event=p.next()) != XmlPullParser.END_DOCUMENT) {
-            if (event==XmlPullParser.START_TAG && "row".equals(p.getName())) row=new ArrayList<>();
-            else if (event==XmlPullParser.START_TAG && "c".equals(p.getName()) && row!=null) {
-                String ref=p.getAttributeValue(null,"r");
-                cellType=p.getAttributeValue(null,"t"); column=columnIndex(ref); value="";
-            } else if (event==XmlPullParser.START_TAG && "v".equals(p.getName()) && row!=null) {
-                value=p.nextText();
-            } else if (event==XmlPullParser.START_TAG && "t".equals(p.getName()) && row!=null && "inlineStr".equals(cellType)) {
-                value=p.nextText();
-            } else if (event==XmlPullParser.END_TAG && "c".equals(p.getName()) && row!=null) {
-                String resolved=value==null?"":value;
-                if ("s".equals(cellType)) {
-                    try { int idx=Integer.parseInt(resolved); resolved=idx>=0 && idx<shared.size()?shared.get(idx):""; }
-                    catch(Exception ignored) { resolved=""; }
-                }
-                while(row.size()<=column) row.add("");
-                row.set(column,resolved); cellType=null; value=null;
-            } else if (event==XmlPullParser.END_TAG && "row".equals(p.getName()) && row!=null) {
-                rows.add(row); row=null;
-            }
+    private List<List<String>> parseRows(byte[] data,List<String> shared) throws Exception {
+        ArrayList<List<String>> rows=new ArrayList<>();
+        XmlPullParser p=Xml.newPullParser(); p.setInput(new ByteArrayInputStream(data),"UTF-8");
+        ArrayList<String> row=null; String type=null,value=""; int col=0,ev;
+        while((ev=p.next())!=XmlPullParser.END_DOCUMENT) {
+            if(ev==XmlPullParser.START_TAG && p.getName().equals("row")) row=new ArrayList<>();
+            else if(ev==XmlPullParser.START_TAG && p.getName().equals("c") && row!=null) {
+                col=column(p.getAttributeValue(null,"r")); type=p.getAttributeValue(null,"t"); value="";
+            } else if(ev==XmlPullParser.START_TAG && p.getName().equals("v") && row!=null) value=p.nextText();
+            else if(ev==XmlPullParser.START_TAG && p.getName().equals("t") && row!=null && "inlineStr".equals(type)) value=p.nextText();
+            else if(ev==XmlPullParser.END_TAG && p.getName().equals("c") && row!=null) {
+                String val=value;
+                if("s".equals(type)) { try { int x=Integer.parseInt(value); val=shared.get(x); } catch(Exception ignored) { val=""; } }
+                while(row.size()<=col) row.add("");
+                row.set(col,val); type=null;
+            } else if(ev==XmlPullParser.END_TAG && p.getName().equals("row") && row!=null) { rows.add(row); row=null; }
         }
         return rows;
     }
 
-    int columnIndex(String ref) {
-        if (ref==null) return 0;
-        int n=0;
-        for (int i=0;i<ref.length();i++) {
-            char ch=ref.charAt(i);
-            if (ch>='A' && ch<='Z') n=n*26+(ch-'A'+1);
-            else if (ch>='a' && ch<='z') n=n*26+(ch-'a'+1);
-            else break;
-        }
+    private int column(String ref) {
+        int n=0; if(ref==null) return 0;
+        for(int i=0;i<ref.length();i++) { char c=ref.charAt(i); if(c>='A'&&c<='Z') n=n*26+c-'A'+1; else break; }
         return Math.max(0,n-1);
     }
 
-    class G {
-        int id; String name;
-        G(int i,String n){id=i;name=n;}
-        public String toString(){return name;}
-    }
-
-    ArrayList<G> groups() {
-        ArrayList<G> a=new ArrayList<>();
-        Cursor c=db.rawQuery("SELECT id,name FROM groups_tbl ORDER BY name",null);
-        while(c.moveToNext()) a.add(new G(c.getInt(0),c.getString(1)));
-        c.close(); return a;
-    }
-
-    void fill(Spinner s, ArrayList<G> a) {
-        ArrayAdapter<G> ad=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,a);
-        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); s.setAdapter(ad);
-    }
-
-    void refresh() {
-        ArrayList<G> gs=groups();
-        fill(groupSpinner,gs); fill(groupOne,new ArrayList<>(gs)); fill(groupTwo,new ArrayList<>(gs));
-        StringBuilder out=new StringBuilder();
-        for(G g:gs) {
-            Cursor c=db.rawQuery("SELECT COUNT(*) FROM members WHERE group_id=?",new String[]{""+g.id});
-            c.moveToFirst(); int count=c.getInt(0); c.close();
-            out.append("گروه ").append(g.name).append(": ").append(count)
-               .append(" نفر از ۸ نفر؛ ظرفیت خالی: ").append(Math.max(0,8-count)).append("\n");
-            Cursor m=db.rawQuery("SELECT first_name,last_name,province,phone FROM members WHERE group_id=? ORDER BY last_name",
-                    new String[]{""+g.id});
-            while(m.moveToNext()) out.append("  • ").append(m.getString(0)).append(" ")
-                .append(m.getString(1)).append(" — ").append(m.getString(2)).append(" — ")
-                .append(m.getString(3)).append("\n");
-            m.close();
+    private void loadRows() {
+        tableRows.removeAllViews();
+        String[] headers={"تاریخ","نام گروه","استان","نفرات","شماره تماس"};
+        int[] widths={dp(100),dp(150),dp(100),dp(150),dp(130)};
+        addTableRow(headers,widths,HEADER,Color.WHITE,true);
+        Cursor c=db.rawQuery("SELECT dispatch_date,group_name,province,person_name,phone FROM dispatch_records ORDER BY id",null);
+        int count=0;
+        while(c.moveToNext()) {
+            String[] vals={c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4)};
+            addTableRow(vals,widths,(count%2==0?GREEN_ROW:YELLOW_ROW),INK,false); count++;
         }
-        Cursor sc=db.rawQuery("SELECT week,g1,g2 FROM schedules ORDER BY week DESC",null);
-        out.append("\nبرنامه‌های ثبت‌شده:\n");
-        while(sc.moveToNext()) {
-            String w=sc.getString(0); int a=sc.getInt(1), b=sc.getInt(2);
-            out.append(w).append(": ").append(groupName(a)).append(" و ").append(groupName(b)).append("\n");
+        c.close();
+        totalText.setText("تعداد سوابق ثبت‌شده: "+count);
+        if(count==0) {
+            TextView empty=label("هنوز سابقه‌ای ثبت نشده است؛ فایل Excel را فراخوانی کنید.",13,INK,false);
+            tableRows.addView(empty);
         }
-        sc.close();
-        summary.setText(out.length()==0?"هنوز گروهی ثبت نشده است.":out.toString());
     }
 
-    String groupName(int id) {
-        Cursor c=db.rawQuery("SELECT name FROM groups_tbl WHERE id=?",new String[]{""+id});
-        String n=c.moveToFirst()?c.getString(0):"گروه حذف‌شده"; c.close(); return n;
+    private void addTableRow(String[] values,int[] widths,int bg,int fg,boolean header) {
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        for(int i=0;i<values.length;i++) {
+            TextView cell=label(values[i]==null?"":values[i],header?13:12,fg,header);
+            cell.setBackground(shape(bg,BORDER));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(widths[i],dp(header?48:44));
+            lp.setMargins(dp(1),dp(1),dp(1),dp(1)); row.addView(cell,lp);
+        }
+        tableRows.addView(row);
     }
 
-    void addMember() {
-        if(groupSpinner.getSelectedItem()==null){msg("ابتدا گروه بسازید");return;}
-        String f=memberFirst.getText().toString().trim(), l=memberLast.getText().toString().trim();
-        String p=memberProvince.getText().toString().trim(), ph=memberPhone.getText().toString().trim();
-        if(f.isEmpty()||l.isEmpty()||p.isEmpty()){msg("نام، نام خانوادگی و استان الزامی است");return;}
-        G g=(G)groupSpinner.getSelectedItem();
-        Cursor c=db.rawQuery("SELECT COUNT(*) FROM members WHERE group_id=?",new String[]{""+g.id});
-        c.moveToFirst(); int n=c.getInt(0); c.close();
-        if(n>=8){msg("ظرفیت پیش‌فرض گروه ۸ نفر است");return;}
-        ContentValues v=new ContentValues();
-        v.put("group_id",g.id); v.put("first_name",f); v.put("last_name",l);
-        v.put("province",p); v.put("phone",ph);
-        db.insert("members",null,v);
-        memberFirst.setText("");memberLast.setText("");memberProvince.setText("");memberPhone.setText("");
-        refresh();
-    }
-
-    void saveSchedule() {
-        if(groupOne.getSelectedItem()==null||groupTwo.getSelectedItem()==null){msg("ابتدا دست‌کم دو گروه بسازید");return;}
-        G a=(G)groupOne.getSelectedItem(), b=(G)groupTwo.getSelectedItem();
-        if(a.id==b.id){msg("برای هر هفته باید دو گروه متفاوت انتخاب شوند");return;}
-        String w=weekDate.getText().toString().trim();
-        if(!w.matches("\\d{4}-\\d{2}-\\d{2}")){msg("تاریخ را به شکل YYYY-MM-DD وارد کنید");return;}
-        ContentValues v=new ContentValues();v.put("week",w);v.put("g1",a.id);v.put("g2",b.id);
-        db.insert("schedules",null,v);weekDate.setText("");refresh();msg("برنامه هفته ثبت شد");
-    }
-
-    void msg(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
 }
